@@ -1,0 +1,143 @@
+import os
+import re
+import random
+import sqlite3
+from datetime import datetime
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    Updater, CommandHandler, CallbackQueryHandler, CallbackContext,
+    MessageHandler, Filters
+)
+
+# Конфигурация
+TELEGRAM_BOT_TOKEN = "7547814514:AAEY5vU9QZuPUnt8-TCG94Mi2Js_1PC89jM"
+ADMIN_IDS = [123456789]  # Ваш ID администратора
+REQUIRED_CHANNEL = "@your_channel"  # Обязательный канал (без @)
+DATABASE_NAME = "bot_database.db"
+
+# Инициализация базы данных
+def init_db():
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    
+    # Таблица пользователей
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS users (
+        user_id INTEGER PRIMARY KEY,
+        username TEXT,
+        first_name TEXT,
+        last_name TEXT,
+        join_date TEXT,
+        is_admin INTEGER DEFAULT 0
+    )
+    ''')
+    
+    # Таблица подписок
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS subscriptions (
+        channel_id TEXT PRIMARY KEY,
+        channel_name TEXT
+    )
+    ''')
+    
+    # Таблица статистики
+    cursor.execute('''
+    CREATE TABLE IF NOT EXISTS stats (
+        total_users INTEGER DEFAULT 0,
+        last_update TEXT
+    )
+    ''')
+    
+    conn.commit()
+    conn.close()
+
+init_db()
+
+# Функции работы с БД
+def add_user(user_id, username, first_name, last_name):
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    
+    cursor.execute('''
+    INSERT OR IGNORE INTO users (user_id, username, first_name, last_name, join_date)
+    VALUES (?, ?, ?, ?, ?)
+    ''', (user_id, username, first_name, last_name, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    
+    # Обновляем статистику
+    cursor.execute('SELECT COUNT(*) FROM users')
+    total_users = cursor.fetchone()[0]
+    
+    cursor.execute('''
+    INSERT OR REPLACE INTO stats (rowid, total_users, last_update)
+    VALUES (1, ?, ?)
+    ''', (total_users, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    
+    conn.commit()
+    conn.close()
+
+def check_admin(user_id):
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    cursor.execute('SELECT is_admin FROM users WHERE user_id = ?', (user_id,))
+    result = cursor.fetchone()
+    conn.close()
+    return result and result[0] == 1
+
+def add_admin(user_id):
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    cursor.execute('UPDATE users SET is_admin = 1 WHERE user_id = ?', (user_id,))
+    conn.commit()
+    conn.close()
+
+def remove_admin(user_id):
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    cursor.execute('UPDATE users SET is_admin = 0 WHERE user_id = ?', (user_id,))
+    conn.commit()
+    conn.close()
+
+def add_subscription(channel_id, channel_name):
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    cursor.execute('INSERT OR REPLACE INTO subscriptions VALUES (?, ?)', (channel_id, channel_name))
+    conn.commit()
+    conn.close()
+
+def remove_subscription(channel_id):
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM subscriptions WHERE channel_id = ?', (channel_id,))
+    conn.commit()
+    conn.close()
+
+def get_subscriptions():
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM subscriptions')
+    result = cursor.fetchall()
+    conn.close()
+    return result
+
+def get_stats():
+    conn = sqlite3.connect(DATABASE_NAME)
+    cursor = conn.cursor()
+    cursor.execute('SELECT * FROM stats WHERE rowid = 1')
+    result = cursor.fetchone()
+    conn.close()
+    return result
+
+# Проверка подписки на канал
+async def check_subscription(update: Update, context: CallbackContext, user_id):
+    subscriptions = get_subscriptions()
+    if not subscriptions:
+        return True
+    
+    for channel in subscriptions:
+        try:
+            member = await context.bot.get_chat_member(channel[0], user_id)
+            if member.status in ['left', 'kicked']:
+                return False
+        except Exception:
+            return False
+    return True
